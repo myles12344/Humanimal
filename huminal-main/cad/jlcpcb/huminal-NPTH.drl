@@ -1,0 +1,19 @@
+M48
+; DRILL file {KiCad (6.0.7-1)-1} date Sunday, August 28, 2022 at 10:38:55 AM
+; FORMAT={-:-/ absolute / metric / decimal}
+; #@! TF.CreationDate,2022-08-28T10:38:55-07:00
+; #@! TF.GenerationSoftware,Kicad,Pcbnew,(6.0.7-1)-1
+; #@! TF.FileFunction,NonPlated,1,4,NPTH
+FMAT,2
+METRIC
+; #@! TA.AperFunction,NonPlated,NPTH,ComponentDrill
+T1C1.100
+%
+G90
+G05
+T1
+X97.155Y-30.099
+X99.695Y-30.099
+X102.235Y-30.099
+T0
+M30

@@ -1,11 +1,13 @@
 import io
+import subprocess
 from threading import Condition
-from flask import Flask, Response
+from flask import Flask, Response, request, jsonify, render_template
 from picamera2 import Picamera2
 from picamera2.encoders import MJPEGEncoder
 from picamera2.outputs import FileOutput
 
-from detector import start_detectors
+from detector import start_detectors, choose_led_state
+
 
 app = Flask(__name__)
 
@@ -34,12 +36,12 @@ def start_camera(camera_number):
         camera.configure(
             camera.create_video_configuration(
                 main={
-                    "size": (960, 540),
+                    "size": (640, 360),
                     "format": "RGB888"
                 }
             )
         )
-        camera.start_recording(MJPEGEncoder(), FileOutput(output))
+        camera.start_recording(MJPEGEncoder(bitrate=4_000_000), FileOutput(output))
         print(f"Camera {camera_number} started")
         return camera, output
 
@@ -70,109 +72,7 @@ def generate_frames(output):
 
 @app.route("/")
 def index():
-    return """
-    <!DOCTYPE html>
-    <html>
-    <head>
-        <title>Humanimal Cameras</title>
-
-        <style>
-            * {
-                box-sizing: border-box;
-            }
-
-            html {
-                height: 100%;
-            }
-
-            body {
-                margin: 0;
-                height: 100vh;
-                height: 100dvh;
-                overflow: hidden;
-                padding: 8px;
-                background: #111;
-                color: white;
-                font-family: Arial, sans-serif;
-
-                display: grid;
-                grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-                grid-template-rows: minmax(0, 1fr);
-                gap: 8px;
-            }
-
-            .camera-area {
-                min-width: 0;
-                min-height: 0;
-                display: grid;
-                grid-template-rows: repeat(2, minmax(0, 1fr));
-                gap: 8px;
-            }
-
-            .camera-box {
-                position: relative;
-                min-width: 0;
-                min-height: 0;
-                overflow: hidden;
-                background: #222;
-                border: 2px solid #444;
-                border-radius: 8px;
-            }
-
-            .camera-box img {
-                position: absolute;
-                inset: 0;
-                width: 100%;
-                height: 100%;
-                object-fit: cover;
-            }
-
-            .camera-label {
-                position: absolute;
-                top: 8px;
-                left: 8px;
-                z-index: 2;
-                background: rgba(0, 0, 0, 0.7);
-                padding: 6px 10px;
-                border-radius: 5px;
-            }
-
-            .blank-area {
-                min-width: 0;
-                min-height: 0;
-                border: 2px dashed #555;
-                border-radius: 8px;
-                display: flex;
-                justify-content: center;
-                align-items: center;
-                text-align: center;
-                color: #777;
-                padding: 12px;
-            }
-        </style>
-    </head>
-
-    <body>
-        <div class="camera-area">
-
-            <div class="camera-box">
-                <div class="camera-label">CAM0</div>
-                <img src="/video_feed/0">
-            </div>
-
-            <div class="camera-box">
-                <div class="camera-label">CAM1</div>
-                <img src="/video_feed/1">
-            </div>
-
-        </div>
-
-        <div class="blank-area">
-            Space reserved for your other features
-        </div>
-    </body>
-    </html>
-    """
+    return render_template("index.html")
 
 
 @app.route("/video_feed/0")
@@ -196,6 +96,34 @@ def video_feed_1():
         mimetype="multipart/x-mixed-replace; boundary=frame"
     )
 
+@app.route("/power/<action>", methods=["POST"])
+def power_control(action):
+    if action not in ("poweroff", "reboot"):
+        return "Invalid action", 400
+
+    if request.headers.get("X-Pi-Control") != "1":
+        return "Request denied", 403
+
+    result = subprocess.run(
+        [
+            "/usr/bin/sudo", "-n",
+            "/usr/bin/systemctl", "--no-block", action
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10
+    )
+
+    if result.returncode != 0:
+        app.logger.error(result.stderr)
+        return "Power command failed", 500
+
+    return "Shutting down..." if action == "poweroff" else "Rebooting..."
+
+
+@app.route("/led-state")
+def led_state():
+    return jsonify(state=choose_led_state())
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, threaded=True)

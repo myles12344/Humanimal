@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Humanimal Cameras</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        html {
+            height: 100%;
+        }
+
+        body {
+            margin: 0;
+            height: 100vh;
+            height: 100dvh;
+            overflow: hidden;
+            padding: 8px;
+            background: #111;
+            color: white;
+            font-family: Arial, sans-serif;
+
+            display: grid;
+            grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+            grid-template-rows: minmax(0, 1fr);
+            gap: 8px;
+        }
+
+        .camera-area {
+            min-width: 0;
+            min-height: 0;
+            display: grid;
+            grid-template-rows: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .camera-box {
+            position: relative;
+            min-width: 0;
+            min-height: 0;
+            overflow: hidden;
+            background: #222;
+            border: 2px solid #444;
+            border-radius: 8px;
+        }
+
+        .camera-box img {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        .camera-label {
+            position: absolute;
+            top: 8px;
+            left: 8px;
+            z-index: 2;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 6px 10px;
+            border-radius: 5px;
+        }
+
+        .blank-area {
+            align-items: flex-start;
+            padding: 8px;
+        }
+            
+<!---------- BUTTONS ------------>
+        .power-controls {
+            width: 100%;
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+        
+        .power-button {
+            width: 100%;
+            min-width: 0;
+            margin: 0;
+            padding: 10px 4px;
+            background: #707070;
+            color: white;
+            border: 1px solid #888;
+            border-radius: 6px;
+            font-size: 16px;
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        
+        .blank-area .power-button:hover {
+            background: #858585;
+        }
+
+        .power-button:disabled {
+            opacity: 0.5;
+            cursor: wait;
+        } 
+
+        .blank-area .power-controls {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            gap: 8px;
+            width: 100%;
+        }
+
+        .blank-area .power-button {
+            width: 100%;
+            min-width: 0;
+            margin: 0;
+            padding: 10px 4px;
+            font-size: 16px;
+            background: #707070;
+            white-space: nowrap;
+        }
+        
+        .led-dot {
+            width: 18px;
+            height: 18px;
+            flex-shrink: 0;
+            border-radius: 50%;
+            border: 1px solid #aaa;
+            background: #555;
+        }
+
+        #power-status {
+            grid-column: 1 / -1;
+        }
+
+<!-------------- COLORS -------------->
+        .blank-area {
+            display: block;
+            width: 100%;
+            min-width: 0;
+        }
+
+        .color-row {
+            grid-column: 1 / -1 !important;
+            width: 100% !important;
+            max-width: none;
+            margin-top: 10px;
+            display: block;
+        }
+
+        #led-colors {
+            display: flex;
+            width: 100%;
+            align-items: center;
+            gap: 4px;
+        }
+
+        #led-colors > span {
+            flex: 1 1 0;
+            min-width: 0;
+            height: 45px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            border-radius: 6px;
+        }
+    </style>
+</head>
+
+<script>
+async function powerAction(action) {
+    if (!confirm(
+        action === "poweroff"
+            ? "Shut down the Raspberry Pi?"
+            : "Reboot the Raspberry Pi?"
+    )) return;
+
+    const status = document.getElementById("power-status");
+
+    try {
+        const response = await fetch("/power/" + action, {
+            method: "POST",
+            headers: {"X-Pi-Control": "1"}
+        });
+
+        status.textContent = await response.text();
+    } catch (error) {
+        status.textContent =
+            "Connection lost. Check whether the Pi is shutting down.";
+    }
+}
+</script>
+
+
+<script>
+    // Each color has a background and a readable text color.
+    const palette = {
+        Yellow:    ["#FFEA00", "#111"],
+        White:     ["#FFFFFF", "#111"],
+        Green:     ["#4CBB17", "#111"],
+        Turquoise: ["#40E0D0", "#111"],
+        Blue:      ["#0000FF", "#fff"],
+        Violet:    ["#7F0FFF", "#fff"],
+        Red:       ["#FF0000", "#111"],
+        Orange:    ["#FF5F1F", "#111"]
+    };
+
+    const pairs = {
+        A: ["Yellow", "White"],
+        B: ["White", "Yellow"],
+        C: ["Yellow", "Green"],
+        D: ["Green", "Turquoise"],
+        E: ["Turquoise", "Blue"],
+        F: ["Blue", "Violet"],
+        G: ["Violet", "Red"],
+        H: ["Red", "Orange"]
+    };
+
+    function highlightColor(name, state) {
+        const tag = document.createElement("span");
+        const [background, text] = palette[name];
+
+        tag.textContent = name;
+
+        tag.style.backgroundColor =
+            state === "B" && name === "Yellow"
+            ? "#FFEF00" : background;
+
+        tag.style.color = text;
+
+        return tag;
+    }
+
+    async function refreshColors() {
+        const display = document.getElementById("led-colors");
+        try {
+            const response = await fetch("/led-state", { cache: "no-store" });
+            if (!response.ok) throw new Error();
+            const { state } = await response.json();
+            const pair = pairs[state];
+
+            if (pair) {
+                display.replaceChildren(
+                    highlightColor(pair[0], state),
+                    "/",
+                    highlightColor(pair[1], state)
+                );
+            } else {
+                display.textContent = "Waiting for camera…";
+            }
+        } catch {
+            display.textContent = "Unavailable";
+        } finally {
+            setTimeout(refreshColors, 500);
+        }
+    }
+
+    refreshColors();
+</script>
+
+<body>
+    <div class="camera-area">
+
+        <div class="camera-box">
+            <div class="camera-label">CAM0</div>
+            <img src="/video_feed/0">
+        </div>
+
+        <div class="camera-box">
+            <div class="camera-label">CAM1</div>
+            <img src="/video_feed/1">
+        </div>
+
+    </div>
+
+    <div class="blank-area">
+        <div class="power-controls">
+            <button class="power-button" onclick="powerAction('poweroff')">
+                Power Off Pi
+            </button>
+
+            <button class="power-button" onclick="powerAction('reboot')">
+                Reboot Pi
+            </button>
+
+            <p id="power-status"></p>
+            
+            <div class="color-row">
+                <strong>Color:</strong>
+                <div id="led-colors">Waiting for camera…</div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>
