@@ -1,6 +1,6 @@
 import os
 import time
-from collections import deque, Counter
+from collections import deque
 from threading import Thread, Lock
 
 import cv2
@@ -12,10 +12,26 @@ MODEL_DIR = os.path.join(os.path.dirname(__file__), "humanimal_ncnn_model")
 CONFIDENCE = 0.25
 IMAGE_SIZE = 320
 
-GREEN, YELLOW, RED = 0, 1, 2
-LEVEL_NAMES = ["GREEN", "YELLOW", "RED"]
-LEVEL_COLORS = [(0, 170, 0), (0, 200, 255), (0, 0, 220)]
+# ---------------- LED SETTINGS ----------------
+EXTRA_PERSON = 0.10           # +10% fill per extra person
 
+# Box fill thresholds (share of the frame covered by the closest person's box)
+BAND_20, BAND_50, BAND_75 = 0.10, 0.30, 0.45
+
+# GETTING CLOSER shows only while fill climbs from 25% up to 50%
+CLOSER_FROM, CLOSER_TO = 0.15, 0.20
+# GETTING FARTHER shows only while fill falls from over 80% down to 60%
+FARTHER_FROM, FARTHER_TO = 0.40, 0.30
+
+LOST_GRACE, IDLE_AFTER = 1.0, 10.0
+SEND_INTERVAL = 0.25          # how often the state letter is sent to the Teensy
+FRESH_SECONDS = 5.0           # ignore a camera whose detector stopped updating
+# ----------------------------------------------
+
+# A just lost everyone   B idle   C person detected   D getting closer
+# E 20%+   F 50%+   G 75%+   H getting farther
+STATE_BGR = {"A": (0, 234, 255), "B": (255, 255, 255), "C": (0, 234, 255), "D": (23, 187, 76),
+             "E": (208, 224, 64), "F": (255, 0, 0), "G": (255, 15, 127), "H": (0, 0, 255)}
 
 try:
     model = YOLO(MODEL_DIR, task="detect")
@@ -27,18 +43,30 @@ except Exception as error:
 model_lock = Lock()
 
 led_lock = Lock()
-camera_led = {}               # camera number -> (time, metric, letter)
+camera_led = {}               # camera number -> (time, fill, person_seen)
 last_seen_any = None
-last_person_state = "C"
-FRESH_SECONDS = 5.0           # ignore a camera whose detector stopped updating
+closer_armed = False          # armed = fill came from the right side of the zone
+farther_armed = False
+current_letter = "B"
+
+camera_info = {}
+camera_info_lock = Lock()
+
+def get_camera_info():
+    with camera_info_lock:
+        return camera_info.copy()
 
 
 def update_led_state(camera_number, boxes, width, height, history):
+    """Smooth this camera's fill and store it. Returns the fill."""
     global last_seen_any
 
     now = time.monotonic()
     metric = 0.0
-    letter = None
+    seen = False
+
+    while history and now - history[0][0] > 1.5:
+        history.popleft()
 
     if len(boxes):
         largest = 0.0
@@ -47,39 +75,25 @@ def update_led_state(camera_number, boxes, width, height, history):
             bh = max(0, min(int(y2), height) - max(int(y1), 0))
             largest = max(largest, bw * bh / (width * height))
 
-        raw = min(1.0, largest + 0.10 * (len(boxes) - 1))
-        while history and now - history[0][0] > 1.5:
-            history.popleft()
-
+        raw = min(1.0, largest + EXTRA_PERSON * (len(boxes) - 1))
         metric = 0.7 * history[-1][1] + 0.3 * raw if history else raw
-        delta = metric - history[0][1] if history else 0.0
-        was_retreating = bool(history and history[-1][2] == "H")
-
-        if delta < -0.03 or (was_retreating and delta <= -0.005):
-            letter = "H"
-        elif metric >= 0.75:
-            letter = "G"
-        elif metric >= 0.50:
-            letter = "F"
-        elif metric >= 0.20:
-            letter = "E"
-        elif delta > 0.03:
-            letter = "D"
-        else:
-            letter = "C"
-
-        history.append((now, metric, letter))
+        history.append((now, metric))
+        seen = True
     else:
         history.clear()
 
     with led_lock:
-        camera_led[camera_number] = (now, metric, letter)
-        if letter is not None:
+        camera_led[camera_number] = (now, metric, seen)
+        if seen:
             last_seen_any = now
+
+    return metric
 
 
 def choose_led_state():
-    global last_person_state
+    """Runs the state rules on the closest fill across both cameras.
+    Returns a letter A-H, or None if no camera is updating."""
+    global closer_armed, farther_armed, current_letter
 
     with led_lock:
         now = time.monotonic()
@@ -89,24 +103,52 @@ def choose_led_state():
         if not fresh:
             return None       # let the Teensy resume its normal behavior
 
-        visible = [item for item in fresh if item[2] is not None]
-        if visible:
-            last_person_state = max(visible, key=lambda item: item[1])[2]
-            return last_person_state
+        visible = [item for item in fresh if item[2]]
 
-        if last_seen_any is None:
-            return "B"
-        elapsed = now - last_seen_any
-        
-        if elapsed <= 1.0:
-            return last_person_state
-        
-        return last_person_state
+        if visible:
+            fill = max(item[1] for item in visible)   # closest person across cameras
+
+            # CLOSER: arm at/below 25%, active while climbing between 25% and 50%
+            if fill <= CLOSER_FROM:
+                closer_armed = True
+            elif fill >= CLOSER_TO:
+                closer_armed = False
+            closer_active = closer_armed and CLOSER_FROM < fill < CLOSER_TO
+
+            # FARTHER: arm at/above 80%, active while falling between 80% and 60%
+            if fill >= FARTHER_FROM:
+                farther_armed = True
+            elif fill <= FARTHER_TO:
+                farther_armed = False
+            farther_active = farther_armed and FARTHER_TO < fill < FARTHER_FROM
+
+            if farther_active:      current_letter = "H"
+            elif closer_active:     current_letter = "D"
+            elif fill >= BAND_75:   current_letter = "G"
+            elif fill >= BAND_50:   current_letter = "F"
+            elif fill >= BAND_20:   current_letter = "E"
+            else:                   current_letter = "C"
+            return current_letter
+
+        # nobody visible
+        closer_armed = farther_armed = False
+        if last_seen_any is None or now - last_seen_any > IDLE_AFTER + LOST_GRACE:
+            current_letter = "B"
+        elif now - last_seen_any > LOST_GRACE:
+            current_letter = "A"
+        # otherwise inside the grace period: keep the previous letter
+        return current_letter
+
+
+def get_current_letter():
+    with led_lock:
+        return current_letter
 
 
 def teensy_sender():
     port = None
     reported_error = False
+    last_sent = None
 
     while True:
         try:
@@ -117,7 +159,11 @@ def teensy_sender():
                     print("Teensy connected", flush=True)
                     reported_error = False
                 port.write(letter.encode("ascii"))
-                print(f"Sending to Teensy: {letter}", flush=True)
+                if letter != last_sent:
+                    print(f"Sending to Teensy: {letter}", flush=True)
+                    last_sent = letter
+            else:
+                last_sent = None
         except (serial.SerialException, OSError) as error:
             if not reported_error:
                 print(f"Teensy unavailable: {error}", flush=True)
@@ -128,21 +174,12 @@ def teensy_sender():
             time.sleep(2)
             continue
 
-        time.sleep(0.5)
-
-
-def level_from(value, green_limit, yellow_limit):
-    if value <= green_limit:
-        return GREEN
-    if value <= yellow_limit:
-        return YELLOW
-    return RED
+        time.sleep(SEND_INTERVAL)
 
 
 def detect_camera(output, camera_number):
-    recent_levels = deque(maxlen=6)
     led_history = deque()
-    
+
     last_time = time.time()
     fps = 0.0
     last_frame_id = 0
@@ -184,27 +221,16 @@ def detect_camera(output, camera_number):
             )
 
             count = len(boxes)
-            update_led_state(camera_number, boxes, width, height, led_history)
-            mask = np.zeros((height, width), dtype=np.uint8)
-
-            for x1, y1, x2, y2 in boxes:
-                mask[max(y1, 0):max(y2, 0), max(x1, 0):max(x2, 0)] = 1
-
-            coverage = mask.sum() / (width * height)
-            level = max(
-                level_from(count, 2, 5),
-                level_from(coverage, 0.10, 0.25)
-            )
-
-            recent_levels.append(level)
-            shown_level = Counter(recent_levels).most_common(1)[0][0]
+            fill = update_led_state(camera_number, boxes, width, height, led_history)
             annotated = result.plot(labels=True, conf=True)
-            
+            letter = get_current_letter()
+            color = STATE_BGR[letter]
         else:
             count = 0
-            coverage = 0.0
-            shown_level = GREEN
+            fill = 0.0
+            letter = "-"
             annotated = image.copy()
+            color = (80, 80, 80)
 
         now = time.time()
         fps = 0.9 * fps + 0.1 / max(now - last_time, 1e-6)
@@ -212,25 +238,20 @@ def detect_camera(output, camera_number):
 
         if model is None:
             text = f"CAM{camera_number}: Detection unavailable"
-            color = (80, 80, 80)
+            text_color = (255, 255, 255)
         else:
             text = (
                 f"CAM{camera_number} People: {count} "
-                f"Cov: {coverage * 100:.0f}% "
-                f"{LEVEL_NAMES[shown_level]} {fps:.1f} FPS"
+                f"Fill: {fill * 100:.0f}% State {letter} {fps:.1f} FPS"
             )
-            color = LEVEL_COLORS[shown_level]
+            text_color = (0, 0, 0)
 
-        cv2.rectangle(annotated, (0, 0), (width, 48), color, -1)
-        cv2.putText(
-            annotated,
-            text,
-            (10, 32),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 255, 255),
-            2
-        )
+        with camera_info_lock:
+            camera_info[camera_number] = {
+                "text": text,
+                "color": f"#{color[2]:02X}{color[1]:02X}{color[0]:02X}",
+                "text_color": f"#{text_color[2]:02X}{text_color[1]:02X}{text_color[0]:02X}"
+            }
 
         ok, encoded = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 65])
 
@@ -242,11 +263,10 @@ def detect_camera(output, camera_number):
 
 def start_detectors(output0, output1):
     Thread(target=teensy_sender, daemon=True).start()
-    
+
     for camera_number, output in enumerate((output0, output1)):
         Thread(
             target=detect_camera,
             args=(output, camera_number),
             daemon=True
         ).start()
-            

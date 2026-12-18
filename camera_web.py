@@ -6,7 +6,7 @@ from picamera2 import Picamera2
 from picamera2.encoders import MJPEGEncoder
 from picamera2.outputs import FileOutput
 
-from detector import start_detectors, choose_led_state
+from detector import start_detectors, get_current_letter, get_camera_info
 
 
 app = Flask(__name__)
@@ -123,7 +123,11 @@ def power_control(action):
 
 @app.route("/led-state")
 def led_state():
-    return jsonify(state=choose_led_state())
+    return jsonify(state=get_current_letter())
+
+@app.route("/camera-info")
+def camera_info():
+    return jsonify(get_camera_info())
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=5000, threaded=True)

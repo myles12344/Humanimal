@@ -48,10 +48,11 @@
 
         .camera-box img {
             position: absolute;
-            inset: 0;
+            top: 0;
+            left: 0;
             width: 100%;
             height: 100%;
-            object-fit: cover;
+            object-fit: fill;
         }
 
         .camera-label {
@@ -69,7 +70,7 @@
             padding: 8px;
         }
             
-<!---------- BUTTONS ------------>
+/*---------- BUTTONS ------------*/
         .power-controls {
             width: 100%;
             display: grid;
@@ -130,7 +131,7 @@
             grid-column: 1 / -1;
         }
 
-<!-------------- COLORS -------------->
+/*-------------- COLORS --------------*/
         .blank-area {
             display: block;
             width: 100%;
@@ -159,6 +160,29 @@
             display: flex;
             align-items: center;
             justify-content: center;
+            font-weight: bold;
+            border-radius: 6px;
+        }
+
+/* ---------- CAMERA INFORMATION ---------- */
+        .camera-info-area {
+            grid-column: 1 / -1;
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            margin-top: 15px;
+        }
+
+        .camera-info-bar {
+            width: 100%;
+            min-height: 48px;
+            padding: 10px;
+            background-color: #555;
+            color: white;
+            display: flex;
+            align-items: center;
+            font-size: 16px;
             font-weight: bold;
             border-radius: 6px;
         }
@@ -253,7 +277,49 @@ async function powerAction(action) {
         }
     }
 
-    refreshColors();
+    document.addEventListener("DOMContentLoaded", refreshColors);
+</script>
+
+<script>
+    async function refreshCameraInfo() {
+        try {
+            const response = await fetch("/camera-info", {
+                cache: "no-store"
+            });
+
+            if (!response.ok) throw new Error();
+
+            const data = await response.json();
+
+            for (let i = 0; i < 2; i++) {
+                const bar = document.getElementById("camera-info-" + i);
+                const info = data[i];
+
+                if (info) {
+                    bar.textContent = info.text;
+                    bar.style.backgroundColor = info.color;
+                    bar.style.color = info.text_color;
+                } else {
+                    bar.textContent = `CAM${i}: Waiting for camera...`;
+                    bar.style.backgroundColor = "#555";
+                    bar.style.color = "white";
+                }
+            }
+        } catch (error) {
+            console.error(error);
+
+            for (let i = 0; i < 2; i++) {
+                const bar = document.getElementById("camera-info-" + i);
+                bar.textContent = `CAM${i}: Unavailable`;
+                bar.style.backgroundColor = "#555";
+                bar.style.color = "white";
+            }
+        } finally {
+            setTimeout(refreshCameraInfo, 500);
+        }
+    }
+
+    document.addEventListener("DOMContentLoaded", refreshCameraInfo);
 </script>
 
 <body>
@@ -282,11 +348,24 @@ async function powerAction(action) {
             </button>
 
             <p id="power-status"></p>
-            
-            <div class="color-row">
-                <strong>Color:</strong>
-                <div id="led-colors">Waiting for camera…</div>
+        </div>
+
+        <div class="color-row">
+            <strong>Color:</strong>
+            <div id="led-colors">Waiting for camera…</div>
+        </div>
+
+        <!-- Camera Information -->
+        <div class="camera-info-area">
+
+            <div class="camera-info-bar" id="camera-info-0">
+                CAM0: Waiting for camera...
             </div>
+
+            <div class="camera-info-bar" id="camera-info-1">
+                CAM1: Waiting for camera...
+            </div>
+
         </div>
     </div>
 </body>
